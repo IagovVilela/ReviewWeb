@@ -2,9 +2,14 @@
 
 namespace App\Exceptions;
 
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Throwable;
 
 class Handler extends ExceptionHandler
@@ -67,11 +72,43 @@ class Handler extends ExceptionHandler
             || config('app.expose_500_message', false)
             || filter_var(env('APP_EXPOSE_500_MESSAGE', false), FILTER_VALIDATE_BOOLEAN);
 
-        if ($expose) {
+        // Auth redirects, 404s and other expected client responses must keep the
+        // normal Laravel flow even when diagnostic stack exposure is enabled.
+        if ($expose && $this->shouldExposeDiagnosticTrace($e)) {
+            $status = $e instanceof HttpExceptionInterface ? $e->getStatusCode() : 500;
+            if ($status < 500) {
+                $status = 500;
+            }
             $fullMsg = get_class($e) . ': ' . $msg . ' in ' . $e->getFile() . ':' . $e->getLine();
-            return response('<pre style="white-space:pre-wrap;font-size:12px;">' . htmlspecialchars($fullMsg . "\n\n" . $e->getTraceAsString()) . '</pre>', 200);
+            return response(
+                '<pre style="white-space:pre-wrap;font-size:12px;">' . htmlspecialchars($fullMsg . "\n\n" . $e->getTraceAsString()) . '</pre>',
+                $status
+            );
         }
         return parent::render($request, $e);
+    }
+
+    /**
+     * Whether the diagnostic expose path may short-circuit rendering.
+     * Authentication, not-found and other non-500 framework exceptions must
+     * reach parent::render() so redirects / 404 / 401 / validation work.
+     */
+    protected function shouldExposeDiagnosticTrace(Throwable $e): bool
+    {
+        if ($e instanceof AuthenticationException
+            || $e instanceof AuthorizationException
+            || $e instanceof ValidationException
+            || $e instanceof ModelNotFoundException
+            || $e instanceof NotFoundHttpException
+        ) {
+            return false;
+        }
+
+        if ($e instanceof HttpExceptionInterface && $e->getStatusCode() < 500) {
+            return false;
+        }
+
+        return true;
     }
 
     public function register()
